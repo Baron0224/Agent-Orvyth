@@ -14,6 +14,21 @@ def moment(day, hour, minute=0):
 
 
 class ReminderTest(unittest.TestCase):
+    def test_nickname_questions_and_topic_changes_do_not_repeat_draft(self):
+        for question in ('你叫我啥', '你不是叫我宝贝吗'):
+            self.assertIsNone(self.store.reminder_chat(self.owner, self.chat, question))
+        self.store.reminder_chat(self.owner, self.chat, '提醒我喝水')
+        self.assertIsNone(self.store.reminder_chat(self.owner, self.chat, '17乘以23等于多少？'))
+        with self.store.connect() as db:
+            self.assertIsNone(db.execute('SELECT data FROM reminder_drafts WHERE chat=?', (self.chat,)).fetchone())
+        self.assertIsNone(self.store.reminder_chat(self.owner, self.chat, '你知道你有个盯股的脚本吗'))
+        self.assertEqual(self.store.state(self.owner)['tasks'], [])
+
+    def test_short_cancel_clears_existing_reminder_draft(self):
+        self.store.reminder_chat(self.owner, self.chat, '提醒我喝水')
+        self.assertIn('不设置', self.store.reminder_chat(self.owner, self.chat, '不用'))
+        self.assertIsNone(self.store.reminder_chat(self.owner, self.chat, '苹果用英文怎么说'))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.tmp.name) / 'test.sqlite3')

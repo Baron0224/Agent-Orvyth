@@ -82,6 +82,10 @@ def engine_label(engine, model, reason=''):
 class ChatServer(ThreadingHTTPServer):
     daemon_threads = True
     def __init__(self, port=8765, model=DEFAULT_MODEL, db_path=None, tool_model=None, desktop_owner=None):
+        if os.environ.get('ORVYTH_SERVER') == '1':
+            from server_mode import initialize
+            initialize(self, port, db_path)
+            return
         LocalChat(model)
         self.provider = 'deepseek' if is_cloud(model) else 'ollama'
         self.cloud_verified = False
@@ -279,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin" if os.environ.get('ORVYTH_SERVER') == '1' else "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if cookie:
             self.send_header("Set-Cookie", f"{self.server.cookie_name}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
@@ -457,6 +461,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response(409, {"error": "这段聊天正在回复，请稍后操作。"})
                     return
                 try:
+                    # Server chat persistence is asynchronous; serialize history and destructive
+                    # conversation actions behind its completion, never behind a UI input lock.
+                    wait_save=getattr(self.server,'wait_chat_save',None)
+                    if wait_save is not None:wait_save(chat)
                     if self.path == "/api/chat":
                         self.stream_reply(owner, chat, payload)
                         return

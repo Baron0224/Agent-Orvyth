@@ -4,6 +4,7 @@ const messages = $('#messages'), area = $('#scroll-area'), notice = $('#notice')
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let state = null, activeChat = null, busy = false, ready = false, initialized = false;
 let currentReply = null;
+const queuedMessages = [];
 let draftAvatar = '', managingChat = null, petTimer = null, confirmResolve = null;
 const taskBusy = new Set();
 function setNotice(text = '') { notice.textContent = text; }
@@ -97,22 +98,23 @@ notificationButton.addEventListener('click', async () => {
       notifier.retry();
       playChime();
       const test = new Notification('Orvyth 通知已开启', {body:'提醒到时间时，会像这样弹出，并响一声提示音。', tag:'orvyth-notification-test'});
-      test.onclick = () => { window.focus(); test.close(); };
-      test.onshow = () => { notificationStatus.textContent = '浏览器已发送测试，请确认电脑右下角是否出现通知、是否听到提示音。页面需保持打开。'; };
-      test.onerror = () => { notificationStatus.textContent = '测试通知未显示，请检查浏览器和电脑通知设置。'; };
+      test.addEventListener('click', () => { window.focus(); test.close(); });
+      test.addEventListener('show', () => { notificationStatus.textContent = '浏览器已发送测试，请确认电脑右下角是否出现通知、是否听到提示音。页面需保持打开。'; });
+      test.addEventListener('error', () => { notificationStatus.textContent = '测试通知未显示，请检查浏览器和电脑通知设置。'; });
       if (state) deliverReminders(state.tasks);
     }
   } catch { clearTimeout(waiting); notificationStatus.textContent = '暂时无法开启桌面通知，请检查浏览器和电脑的通知设置。'; }
 });
 notificationSettings();
 function controls() {
-  send.disabled = busy ? !currentReply : (!ready || !initialized || !input.value.trim());
+  send.disabled = !ready || !initialized || !input.value.trim();
+  $('#stop-reply').hidden = !currentReply;
   clear.disabled = busy || !initialized || !messages.children.length;
   $('#new-chat').disabled = !initialized;
   document.querySelectorAll('.chat-open,.chat-more').forEach(button => { button.disabled = !initialized; });
   document.querySelectorAll('[data-prompt]').forEach(button => { button.disabled = busy || !ready || !initialized; });
-  send.querySelector('span').textContent = busy ? '停止' : '发送';
-  input.readOnly = busy;
+  send.querySelector('span').textContent = currentReply ? '排队发送' : '发送';
+  input.readOnly = false;
 }
 function resize() {
   input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 144)}px`;
@@ -255,6 +257,7 @@ function applyState(data, full = false) {
   if (full) {
     messages.replaceChildren(); $('#welcome').hidden = false;
     for (const message of data.messages) { const item=addMessage(message.role, message.content); markEngine(item.entry, message.engine); if(message.task_trace) window.OrvythTaskProgress.render(item.entry,message.task_trace); if(message.file_results)window.OrvythAnswerView.files(item.entry,message.file_results); }
+    for(const item of queuedMessages.filter(item=>item.chat===activeChat)){item.user=addMessage('user',item.text);queueBadge(item);}
     follow(true);
   }
   controls();
@@ -303,28 +306,69 @@ function stopReply(showNotice=true) {
   window.OrvythAnswerView.render(run.answer.body,run.writer.text);
   run.answer.entry.classList.remove('pending');run.answer.entry.classList.add('stopped');
   busy=false;resize();
+  queueMicrotask(drainQueue);
   if(showNotice)setNotice(run.networkDone?'已停止显示，完整已生成回答仍保留在聊天记录中。':'已停止当前回复；中断前的文字可能未完整保存。');
 }
-window.addEventListener('pagehide',()=>stopReply(false));
+window.addEventListener('pagehide',()=>{queuedMessages.length=0;stopReply(false);});
+function queueBadge(item) {
+  const badge=document.createElement('span');badge.className='queue-status';badge.textContent='排队中';badge.setAttribute('role','status');
+  const remove=document.createElement('button');remove.type='button';remove.textContent='删除排队消息';
+  remove.addEventListener('click',()=>{const index=queuedMessages.indexOf(item);if(index>=0){queuedMessages.splice(index,1);item.user.entry.remove();controls();}});
+  item.badge=badge;item.remove=remove;item.user.entry.append(badge,remove);
+}
+function drainQueue() {
+  if(busy || !ready || !initialized)return;
+  const index=queuedMessages.findIndex(item=>item.chat===activeChat);if(index<0)return;
+  const item=queuedMessages.splice(index,1)[0];item.badge.remove();item.remove.remove();
+  void runReply(item);
+}
+let replyRevision = 0;
+async function refreshChatLater(chat) {
+  const revision = replyRevision;
+  try {
+    if(state?.server_mode){
+      for(;;){const status=await requestJSON('/api/chat/save-status?chat_id='+encodeURIComponent(chat));
+        if(status.state==='error')throw Error(status.message);
+        if(status.state!=='saving')break;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+    }
+    const next=await requestJSON('/api/session');
+    if(!busy && activeChat===chat && revision===replyRevision && !queuedMessages.some(item=>item.chat===chat))applyState(next);
+  } catch(error){if(activeChat===chat)setNotice(error.message||'回答已收到，列表暂时未刷新。');}
+}
 async function submit(text) {
-  text = text.trim();
-  if (!text || busy || !ready || !initialized) return;
-  if (text === '/clear') { await clearConversation(); return; }
-  if (text.length > 2000) { setNotice('一次最多发送 2000 字，请拆短一些。'); return; }
-  busy = true; setNotice(); input.value = ''; resize();
-  const conversation = activeChat;
-  addMessage('user', text); const answer = addMessage('assistant', '正在想怎么回答…', false);
+  text=text.trim();if(!text || !ready || !initialized)return;
+  if(text==='/clear'){if(!busy)await clearConversation();else setNotice('请等当前回答结束后再清空。');return;}
+  if(text.length>2000){setNotice('一次最多发送 2000 字，请拆短一些。');return;}
+  const item={text,chat:activeChat,user:addMessage('user',text)};queueBadge(item);queuedMessages.push(item);
+  input.value='';resize();follow(true);drainQueue();
+}
+async function runReply(item) {
+  replyRevision++;
+  const text=item.text,conversation=item.chat;
+  busy=true;setNotice();resize();
+  const answer=addMessage('assistant','正在想怎么回答…',false);item.user.entry.after(answer.entry);
   answer.entry.classList.add('pending'); follow(true); setPet('thinking', '这句话我听见了，正在认真想。');
   let output = '', done = false, taskActive = false;
   const run={controller:new AbortController(),answer,networkDone:false,writer:null};
-  run.writer=window.OrvythTypewriter.create({render:visible=>{
+  const renderStream=visible=>{
     if(currentReply!==run || activeChat!==conversation)return;
     const nearBottom=area.scrollHeight-area.scrollTop-area.clientHeight<180;
     answer.entry.classList.remove('pending');answer.body.rawText=visible;answer.body.textContent=visible;follow(nearBottom);
-  }});
+  };
+  let visibleText='';
+  run.writer={append(chunk){visibleText+=chunk;renderStream(visibleText);},finish(){return Promise.resolve(visibleText);},cancel(){},get text(){return visibleText;}};
   currentReply=run;controls();
   try {
-    const response = await fetch('/api/chat', {signal:run.controller.signal,method:'POST',headers:{'Content-Type':'application/json','X-Orvyth-Engine':'1'},body:JSON.stringify({message:text,chat_id:conversation})});
+    let response;
+    for(let attempt=0;;attempt++){
+      response=await fetch('/api/chat',{signal:run.controller.signal,method:'POST',headers:{'Content-Type':'application/json','X-Orvyth-Engine':'1'},body:JSON.stringify({message:text,chat_id:conversation})});
+      if(response.status!==409 || attempt>=100)break;
+      await response.body.cancel();
+      await new Promise(resolve=>setTimeout(resolve,100));
+      if(currentReply!==run)return;
+    }
     if (!response.ok) { const data = await response.json(); throw new Error(data.error || '暂时无法回答，请重试。'); }
     const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
     const consume = line => {
@@ -347,6 +391,7 @@ async function submit(text) {
         const part = await reader.read(); if (part.done) { buffer += decoder.decode(); break; }
         buffer += decoder.decode(part.value, {stream:true}); let index;
         while ((index = buffer.indexOf('\n')) !== -1) { consume(buffer.slice(0,index)); buffer = buffer.slice(index+1); }
+        if(done)break;
       }
       if (buffer.trim()) consume(buffer);
       if (!done || !output) throw new Error('回复中断，请稍后重试。');
@@ -354,8 +399,8 @@ async function submit(text) {
       if(currentReply!==run)return;
       window.OrvythAnswerView.render(answer.body,output);
       answer.copy.hidden = false;
-    } finally { await reader.cancel().catch(() => {}); }
-    try { const next=await requestJSON('/api/session'); if(currentReply!==run || activeChat!==conversation)return; applyState(next); } catch { if(currentReply===run)setNotice('回答已收到，列表暂时未刷新。'); }
+    } finally { void reader.cancel().catch(() => {}); }
+    void refreshChatLater(conversation);
     if(currentReply!==run)return;
     input.focus(); setPet('idle', '我听着呢，想继续说就接着说。');
   } catch (error) {
@@ -363,8 +408,8 @@ async function submit(text) {
     if(currentReply!==run)return;
     if(taskActive) window.OrvythTaskProgress.render(answer.entry,{state:'failed',steps:[{label:'连接中断，任务结果尚未确认。请检查文件后再重试。'}]});
     answer.entry.classList.remove('pending'); answer.entry.classList.add('failed'); answer.body.textContent = run.writer.text || error.message || '这次没能收到回答。';
-    setNotice(error.message || '服务暂时无法连接，请重试。'); input.value = text; setPet('idle', '这次连接没跟上，我们可以再试一次。');
-  } finally { if(currentReply===run){currentReply=null;busy=false;resize();} }
+    setNotice(error.message || '服务暂时无法连接，请重试。'); if(!input.value)input.value = text; setPet('idle', '这次连接没跟上，我们可以再试一次。');
+  } finally { if(currentReply===run){currentReply=null;busy=false;resize();queueMicrotask(drainQueue);} }
 }
 async function conversationAction(path, data) {
   if (!initialized) return;
@@ -373,7 +418,7 @@ async function conversationAction(path, data) {
   busy = true; controls(); setNotice();
   try { applyState(await requestJSON(path, data), true); input.value = ''; closeDrawers(); }
   catch (error) { setNotice(error.message); }
-  finally { busy = false; resize(); input.focus(); }
+  finally { busy = false; resize(); input.focus();drainQueue(); }
 }
 function switchChat(id) { return conversationAction('/api/chats/open', {chat_id:id}); }
 function confirmAction(title, copy) {
@@ -409,7 +454,8 @@ async function openSettings() {
 }
 function closeDrawers() { $('#sidebar').classList.remove('open'); $('#companion-panel').classList.remove('open'); $('#drawer-shade').hidden = true; }
 function openDrawer(id) { closeDrawers(); $(id).classList.add('open'); $('#drawer-shade').hidden = false; }
-$('#composer').addEventListener('submit', event => { event.preventDefault(); if(currentReply)stopReply();else submit(input.value); });
+$('#composer').addEventListener('submit', event => { event.preventDefault(); submit(input.value); });
+$('#stop-reply').addEventListener('click',()=>stopReply());
 input.addEventListener('input', resize);
 input.addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(input.value); }
@@ -507,7 +553,7 @@ $('#avatar-file').addEventListener('change', async () => {
   try {
     if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 10*1024*1024) throw new Error('请选择不超过 10MB 的 JPG、PNG 或 WebP 图片。');
     url = URL.createObjectURL(file); const image = new Image();
-    await new Promise((resolve,reject) => { image.onload = resolve; image.onerror = () => reject(new Error('无法读取这张图片，请换一张。')); image.src = url; });
+    await new Promise((resolve,reject) => { image.addEventListener('load', resolve); image.addEventListener('error', () => reject(new Error('无法读取这张图片，请换一张。'))); image.src = url; });
     if (image.naturalWidth > 10000 || image.naturalHeight > 10000) throw new Error('图片尺寸太大，请缩小后再试。');
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 128;
     const size = Math.min(image.naturalWidth,image.naturalHeight);

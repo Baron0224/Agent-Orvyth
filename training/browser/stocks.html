@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orvyth · 盯股窗口</title><link rel="stylesheet" href="/stocks.css"><script src="/stocks.js" defer></script>
+<body><header><a href="/">← 返回普通聊天</a><span>ORVYTH / 数据观察</span><h1>盯股窗口</h1><p>展示 · 汇总 · 规则提醒 · 记账。不荐股，不预测涨跌。真实数据；模拟仓是假钱。</p><p id="status" role="status">正在读取…</p></header>
+<main><section id="indices"><h2>01 两指数状态</h2><p class="time"></p><div class="content"></div></section>
+<section id="screen"><h2>02 筛选清单与档案卡</h2><p class="time"></p><pre class="content"></pre></section>
+<section id="scoreboard"><h2>03 规则触发与记分牌</h2><p class="time"></p><pre class="content"></pre></section>
+<section id="brief"><h2>04 简报</h2><p class="time"></p><button id="pre">生成盘前简报</button><button id="close">生成收盘简报</button><pre class="content"></pre></section>
+<section><h2>问股票数据</h2><form id="ask"><label for="question">股票数据问题</label><input id="question" maxlength="1000" placeholder="例如：最近一期筛选有哪些？" required><button>提问</button></form><pre id="answer" role="status"></pre></section>
+<section><h2>应用内通知</h2><button id="ingest">检查新通知</button><p id="ingest-result"></p><p>有新简报或信号时在这里提醒；同一件事不重复提醒。</p></section></main></body></html>

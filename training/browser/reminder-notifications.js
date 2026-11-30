@@ -14,8 +14,8 @@
       mark(id);
       try {
         const notification = new options.Notification('Orvyth 提醒', {body: task.title, tag: id});
-        notification.onclick = () => { options.focus(); notification.close(); };
-        notification.onerror = () => { unmark(id); failures.add(id); options.failed(); };
+        notification.addEventListener('click', () => { options.focus(); notification.close(); });
+        notification.addEventListener('error', () => { unmark(id); failures.add(id); options.failed(); });
         return true;
       } catch { unmark(id); failures.add(id); options.failed(); return false; }
     }

@@ -8,7 +8,15 @@ function setup(permission = 'granted') {
   const created = [], memory = new Map();
   class FakeNotification {
     static permission = permission;
-    constructor(title, opts) { this.title=title; this.options=opts; created.push(this); }
+    constructor(title, opts) { this.title=title; this.options=opts; this.listeners=new Map(); created.push(this); }
+    addEventListener(type, listener) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(listener);
+    }
+    dispatchEvent(event) {
+      for (const listener of this.listeners.get(event.type) || []) listener.call(this, event);
+      return true;
+    }
     close() {}
   }
   const context={window:{}}; vm.runInNewContext(source,context);
@@ -35,6 +43,6 @@ test('daily reminder is eligible on the next occurrence', () => {
 });
 test('failed delivery can be retried explicitly', () => {
   const {manager,created}=setup(); const task={id:'a',due_at:3,remind_due:true,title:'喝水'};
-  manager.notify(task); created[0].onerror(); assert.equal(manager.notify(task),false);
+  manager.notify(task); created[0].dispatchEvent({type:'error'}); assert.equal(manager.notify(task),false);
   manager.retry(); assert.equal(manager.notify(task),true);
 });

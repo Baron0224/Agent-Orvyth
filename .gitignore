@@ -288,3 +288,6 @@ dify-agent-runtime/.integration-state
 *.sqlite3
 *.sqlite3-journal
 *.bundle
+
+# Local learning journal
+/training/LEARNING_LOG.md

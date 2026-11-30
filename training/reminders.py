@@ -93,6 +93,9 @@ def _title_of(text):
 
 def process_reminder(text, draft, now):
     text = text.strip()
+    # Asking how the assistant addresses the user is not a reminder command.
+    if re.search(r'你.{0,8}叫我', text) and read_time(text) is None and read_relative(text) is None:
+        return None
     # 新请求优先：带“提醒我 + 新事项”的句子不能拿时间去补旧槽位。
     new_title = _title_of(text) if REMIND.search(text) else None
     if draft is not None and new_title:
@@ -124,8 +127,12 @@ def process_reminder(text, draft, now):
         draft['title'] = new_title or _title_of(text)
     else:
         draft = dict(draft)
-        if re.fullmatch(r'取消|算了|不设置了|不用了', text):
+        if re.fullmatch(r'取消|算了|不设置了|不用了|不用', text):
             return voice.cancelled(), None, None
+        # A pending reminder may consume slot answers, never arbitrary new questions.
+        if (not wants and read_time(text) is None and read_duration(text) is None
+                and relative is None and (draft.get('title') or re.search(r'[？?]|^(?:你|什么|为什么|怎么|如何)', text))):
+            return None
         if not draft.get('title') and not read_time(text) and read_duration(text) is None and relative is None:
             draft['title'] = text[:160]
     if relative and draft.get('days') not in (None, 1):

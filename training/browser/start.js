@@ -130,8 +130,8 @@
     field.step(dt,time,pointer);draw();frame=requestAnimationFrame(tick);
   }
   function resume(){cancelAnimationFrame(frame);frame=0;last=0;if(motion.matches&&field){field.reset();draw();}else if(field&&!lost&&!document.hidden)frame=requestAnimationFrame(tick);}
-  image.onload=()=>{loaded=true;resize();};
-  image.onerror=()=>{canvas.dataset.renderer='unavailable';};
+  image.addEventListener('load', ()=>{loaded=true;resize();});
+  image.addEventListener('error', ()=>{canvas.dataset.renderer='unavailable';});
   image.src='/assets/particle-ribbon.png';
   addEventListener('resize',resize);
   addEventListener('pointermove',event=>{pointer.x=event.clientX;pointer.y=event.clientY;pointer.active=!motion.matches;});

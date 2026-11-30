@@ -1,0 +1,35 @@
+{
+  "source": "stock-watcher logs",
+  "redactions": [
+    "all URL values"
+  ],
+  "credential_scan_findings": 0,
+  "historical_brief_authenticity": "unverified; do not treat as current quote",
+  "files": [
+    {
+      "file": "alerts.log",
+      "bytes": 107131,
+      "sha256": "e1cc06e214a43f308fee5164b7076560301fc7f132786e852d51aaccf8d21238"
+    },
+    {
+      "file": "brief-2026-11-25.txt",
+      "bytes": 278,
+      "sha256": "fa9b15a475cb1caee72f73aa1771b32625aa9ecaf1362a80b7c424170a700a99"
+    },
+    {
+      "file": "screen-2026-11-26.txt",
+      "bytes": 21135,
+      "sha256": "2e43896f61fc07305144b6e2bebcad72226d459ee4f9e0100b5fec4c984d2bd7"
+    },
+    {
+      "file": "signals-push-2026-11-26.txt",
+      "bytes": 1090,
+      "sha256": "e527d1bfd994d3199d94cc8423f4f1f88687c93c8f59ed6e09918c82ce8340e6"
+    },
+    {
+      "file": "signals.csv",
+      "bytes": 5293,
+      "sha256": "bb0dac0bd6cbb7b18c83c364b0e3242f458eeaf341dad3df447ecef9d078ecc8"
+    }
+  ]
+}

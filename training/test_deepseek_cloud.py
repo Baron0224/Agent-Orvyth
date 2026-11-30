@@ -24,6 +24,15 @@ def sse(text='收到，我听你说。', finish='stop', done=True):
 
 
 class CloudTests(unittest.TestCase):
+    def test_tool_arguments_are_assembled_across_sse_chunks(self):
+        events=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'call_1','type':'function','function':{'name':'orvyth_readonly','arguments':'{"kind":'}}]}}]},
+                {'choices':[{'delta':{'tool_calls':[{'index':0,'function':{'arguments':'"self"}'}}]},'finish_reason':'tool_calls'}]}]
+        raw=''.join('data: '+json.dumps(e)+'\n\n' for e in events)+'data: [DONE]\n\n'
+        response=cloud.CloudResponse(io.BytesIO(raw.encode()),allow_tools=True)
+        result=[json.loads(line) for line in response]
+        self.assertEqual(result[-1]['tool_calls'][0]['function']['arguments'],'{"kind":"self"}')
+        self.assertEqual(result[-1]['tool_calls'][0]['id'],'call_1')
+
     def test_payload_and_sse(self):
         opener=Mock();opener.open.return_value=sse()
         with patch.dict('os.environ', {'DEEPSEEK_API_KEY':'test-not-a-real-key','ORVYTH_CLOUD_MAX_TOKENS':'512'}, clear=True), patch.object(cloud.urllib.request,'build_opener',return_value=opener):

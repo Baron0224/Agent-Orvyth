@@ -342,7 +342,7 @@ class Store:
             else:
                 raise ValueError("未知任务操作。")
 
-    def reminder_chat(self, owner, chat, question):
+    def reminder_chat(self, owner, chat, question, *, reply_transform=None):
         from reminders import process_reminder
         with self.connect() as db:
             row = self.require_chat(db, owner, chat)
@@ -350,10 +350,16 @@ class Store:
             draft = json.loads(saved[0]) if saved else None
             result = process_reminder(question, draft, local_now())
             if result is None:
+                if draft is not None:
+                    db.execute("DELETE FROM reminder_drafts WHERE chat=? AND owner=?", (chat, owner))
                 return None
             reply, next_draft, task = result
             address = json.loads(db.execute("SELECT profile FROM owners WHERE id=?", (owner,)).fetchone()['profile']).get('user_address', '')
             reply = addressed(reply, address)
+            if reply_transform is not None:
+                import os
+                if os.environ.get('ORVYTH_SERVER') == '1':
+                    reply = reply_transform(reply)
             if next_draft is None:
                 db.execute("DELETE FROM reminder_drafts WHERE chat=? AND owner=?", (chat, owner))
             else:
