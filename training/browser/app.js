@@ -5,6 +5,13 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let state = null, activeChat = null, busy = false, ready = false, initialized = false;
 let currentReply = null;
 const queuedMessages = [];
+const HISTORY_BATCH_SIZE = 50;
+let historyMessages = [], historyStart = 0;
+const earlierMessages = document.createElement('button');
+earlierMessages.id = 'load-earlier'; earlierMessages.type = 'button'; earlierMessages.hidden = true;
+earlierMessages.textContent = '加载更早';
+messages.before(earlierMessages);
+earlierMessages.addEventListener('click', loadEarlierMessages);
 let draftAvatar = '', managingChat = null, petTimer = null, confirmResolve = null;
 const taskBusy = new Set();
 function setNotice(text = '') { notice.textContent = text; }
@@ -106,19 +113,23 @@ notificationButton.addEventListener('click', async () => {
   } catch { clearTimeout(waiting); notificationStatus.textContent = '暂时无法开启桌面通知，请检查浏览器和电脑的通知设置。'; }
 });
 notificationSettings();
-function controls() {
+function composerControls() {
   send.disabled = !ready || !initialized || !input.value.trim();
   $('#stop-reply').hidden = !currentReply;
+  send.querySelector('span').textContent = currentReply ? '排队发送' : '发送';
+  input.readOnly = false;
+}
+function controls() {
+  composerControls();
   clear.disabled = busy || !initialized || !messages.children.length;
   $('#new-chat').disabled = !initialized;
   document.querySelectorAll('.chat-open,.chat-more').forEach(button => { button.disabled = !initialized; });
   document.querySelectorAll('[data-prompt]').forEach(button => { button.disabled = busy || !ready || !initialized; });
-  send.querySelector('span').textContent = currentReply ? '排队发送' : '发送';
-  input.readOnly = false;
 }
-function resize() {
+function resize(composerOnly = false) {
   input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 144)}px`;
-  $('#counter').textContent = `${input.value.length} / 2000`; controls();
+  $('#counter').textContent = `${input.value.length} / 2000`;
+  if (composerOnly) composerControls(); else controls();
 }
 function follow(force = false) {
   if (force || area.scrollHeight - area.scrollTop - area.clientHeight < 180) area.scrollTop = area.scrollHeight;
@@ -160,7 +171,7 @@ function markEngine(entry, info) {
   tag.dataset.engine = info.engine;
   entry.dataset.engine = info.engine;
 }
-function addMessage(role, text = '', complete = true) {
+function addMessage(role, text = '', complete = true, parent = messages) {
   $('#welcome').hidden = true;
   const entry = document.createElement('article'); entry.className = `message ${role}`;
   const label = document.createElement('div'); label.className = 'label';
@@ -188,7 +199,43 @@ function addMessage(role, text = '', complete = true) {
     });
     entry.append(copy);
   }
-  messages.append(entry); return {entry, body, copy};
+  parent.append(entry); return {entry, body, copy};
+}
+function renderStoredMessage(message, parent) {
+  const item = addMessage(message.role, message.content, true, parent);
+  markEngine(item.entry, message.engine);
+  if (message.task_trace) window.OrvythTaskProgress.render(item.entry, message.task_trace);
+  if (message.file_results) window.OrvythAnswerView.files(item.entry, message.file_results);
+}
+function updateEarlierMessages() {
+  earlierMessages.hidden = historyStart === 0;
+  earlierMessages.textContent = `加载更早（还有 ${historyStart} 条）`;
+}
+function loadEarlierMessages() {
+  if (!historyStart) return;
+  const top = area.getBoundingClientRect().top;
+  const anchor = [...messages.children].find(entry => entry.getBoundingClientRect().bottom > top) || messages.firstElementChild;
+  const before = anchor?.getBoundingClientRect().top;
+  const nextStart = Math.max(0, historyStart - HISTORY_BATCH_SIZE);
+  const fragment = document.createDocumentFragment();
+  for (const message of historyMessages.slice(nextStart, historyStart)) renderStoredMessage(message, fragment);
+  messages.prepend(fragment); historyStart = nextStart; updateEarlierMessages();
+  if (anchor) area.scrollTop += anchor.getBoundingClientRect().top - before;
+}
+function syncSavedMessages(data) {
+  const entries = [...messages.children];
+  if (data.messages.length !== historyStart + entries.length) return;
+  const saved = data.messages.slice(historyStart);
+  // A stopped or unsaved turn must never be mistaken for a saved message.
+  if (!entries.every((entry, i) => entry.classList.contains(saved[i].role) &&
+      (saved[i].role !== 'user' || entry.querySelector('.body').rawText === saved[i].content))) return;
+  entries.forEach((entry, i) => {
+    if (entry.classList.contains('stopped') || entry.classList.contains('failed')) return;
+    const body = entry.querySelector('.body');
+    if (saved[i].role === 'assistant' && body.rawText !== saved[i].content) {
+      window.OrvythAnswerView.render(body, saved[i].content);
+    }
+  });
 }
 async function requestJSON(path, body) {
   const response = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
@@ -256,9 +303,15 @@ function applyState(data, full = false) {
   renderProfile(); renderHistory(); renderTasks();
   if (full) {
     messages.replaceChildren(); $('#welcome').hidden = false;
-    for (const message of data.messages) { const item=addMessage(message.role, message.content); markEngine(item.entry, message.engine); if(message.task_trace) window.OrvythTaskProgress.render(item.entry,message.task_trace); if(message.file_results)window.OrvythAnswerView.files(item.entry,message.file_results); }
+    historyMessages = data.messages;
+    historyStart = Math.max(0, historyMessages.length - HISTORY_BATCH_SIZE);
+    const fragment = document.createDocumentFragment();
+    for (const message of historyMessages.slice(historyStart)) renderStoredMessage(message, fragment);
+    messages.append(fragment); updateEarlierMessages();
     for(const item of queuedMessages.filter(item=>item.chat===activeChat)){item.user=addMessage('user',item.text);queueBadge(item);}
     follow(true);
+  } else if (data.active_chat === activeChat) {
+    historyMessages = data.messages;
   }
   controls();
 }
@@ -334,7 +387,9 @@ async function refreshChatLater(chat) {
       }
     }
     const next=await requestJSON('/api/session');
-    if(!busy && activeChat===chat && revision===replyRevision && !queuedMessages.some(item=>item.chat===chat))applyState(next);
+    if(!busy && activeChat===chat && revision===replyRevision && !queuedMessages.some(item=>item.chat===chat)){
+      syncSavedMessages(next); applyState(next);
+    }
   } catch(error){if(activeChat===chat)setNotice(error.message||'回答已收到，列表暂时未刷新。');}
 }
 async function submit(text) {
@@ -456,7 +511,7 @@ function closeDrawers() { $('#sidebar').classList.remove('open'); $('#companion-
 function openDrawer(id) { closeDrawers(); $(id).classList.add('open'); $('#drawer-shade').hidden = false; }
 $('#composer').addEventListener('submit', event => { event.preventDefault(); submit(input.value); });
 $('#stop-reply').addEventListener('click',()=>stopReply());
-input.addEventListener('input', resize);
+input.addEventListener('input', () => resize(true));
 input.addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(input.value); }
 });

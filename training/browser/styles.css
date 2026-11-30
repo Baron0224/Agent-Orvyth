@@ -368,6 +368,17 @@ h1 {
 .messages:empty {
   display:none
 }
+#load-earlier {
+  display: block;
+  margin: 18px auto 0;
+  padding: 9px 16px;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 9px;
+  background: var(--surface, white);
+  color: var(--ink, #333);
+  cursor: pointer;
+}
+#load-earlier[hidden] { display: none; }
 .message {
   margin-bottom:28px;
   line-height:1.95;
