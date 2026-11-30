@@ -274,6 +274,7 @@ class Stocks:
             for key,summary,stamp in events:
                 event_id=hashlib.sha256(key.encode()).hexdigest()
                 if db.execute('INSERT OR IGNORE INTO stock_event_ids VALUES (?,?)',(self.owner,event_id)).rowcount:
-                    db.execute('INSERT INTO server_notifications(owner,content,triggered) VALUES (?,?,?)',(self.owner,str(stamp)+' '+summary,time.time()))
+                    kind = 'brief' if summary.startswith('简报生成：') else 'sell' if summary.startswith('策略信号：卖出') else 'other'
+                    db.execute('INSERT INTO server_notifications(owner,content,triggered,kind) VALUES (?,?,?,?)',(self.owner,str(stamp)+' '+summary,time.time(),kind))
                     added+=1
         return added

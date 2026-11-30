@@ -45,6 +45,8 @@ def initialize(server, port, db_path):
     server.store = Store(db_path or default_database_path(), cloud_history=True)
     with server.store.connect() as db:
         db.execute('CREATE TABLE IF NOT EXISTS server_notifications (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, content TEXT NOT NULL, triggered REAL NOT NULL, read INTEGER NOT NULL DEFAULT 0)')
+        if 'kind' not in {row[1] for row in db.execute('PRAGMA table_info(server_notifications)')}:
+            db.execute("ALTER TABLE server_notifications ADD COLUMN kind TEXT NOT NULL DEFAULT 'other'")
         db.execute('CREATE TABLE IF NOT EXISTS server_plain_messages (id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL, chat TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL)')
         owners = [row[0] for row in db.execute('SELECT id FROM owners')]
     explicit_owner = os.environ.get('ORVYTH_DAILY_OWNER', '').strip()
@@ -104,6 +106,8 @@ def initialize(server, port, db_path):
             raise ValueError('ORVYTH_PUBLIC_ORIGIN 必须是无路径的 http/https 来源地址。')
     ThreadingHTTPServer.__init__(server, (bind, port), ServerHandler)
     server.origin = origin or f'http://127.0.0.1:{server.server_port}'
+    from server_push import start as start_push
+    server.push_thread = start_push(server)
     server.notification_thread = threading.Thread(target=notification_loop, args=(server,), daemon=True)
     server.notification_thread.start()
     server.stock_thread = None
@@ -115,6 +119,7 @@ def initialize(server, port, db_path):
         server.stop_notifications.set()
         server.notification_thread.join(timeout=5)
         if server.stock_thread: server.stock_thread.join(timeout=5)
+        if server.push_thread: server.push_thread.join(timeout=12)
         close()
     server.server_close = server_close
 
@@ -127,7 +132,7 @@ def deliver_notifications(server, now=None):
         for task in tasks:
             result = claim(db, server.server_owner, task['id'], now)
             if result:
-                db.execute('INSERT INTO server_notifications(owner,content,triggered) VALUES (?,?,?)',
+                db.execute("INSERT INTO server_notifications(owner,content,triggered,kind) VALUES (?,?,?,'reminder')",
                            (server.server_owner, result[0], now.timestamp()))
 
 
