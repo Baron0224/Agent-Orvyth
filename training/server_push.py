@@ -18,6 +18,9 @@ MIN_SEND_INTERVAL = 4.0
 RETRY_SECONDS = 600.0
 MAX_RETRIES = 6
 BURST_LIMIT = 3
+# The IP origin in ORVYTH_PUBLIC_ORIGIN cannot complete browser login under
+# Secure cookies; the phone-usable entry is the HTTPS domain.
+STOCKS_URL = 'https://orvyth.duckdns.org/stocks'
 LOG = logging.getLogger('orvyth.push')
 # journald only captures stderr; without a handler INFO-level classified logs vanish.
 LOG.setLevel(logging.INFO)
@@ -45,9 +48,30 @@ def message(kind, content):
         lines = text.splitlines()
         title = 'Orvyth：闲鱼捡漏 ' + lines[0].split('（阈值')[0][:80]
         lines = lines[:2]
+    elif kind == 'trends':
+        body = content.split('趋势榜：', 1)[-1]
+        return '今日趋势榜', body + '\n详情打开 Orvyth 看 ' + STOCKS_URL
     else:
         return None
     return title, '\n'.join(lines) + '\n详情打开 Orvyth 看'
+
+
+def trends_summary(board, records):
+    """Render today's push body from ledger rows only; never model-generated."""
+    valid = {r['hash'] for r in records if r['kind'] == 'trend_board'}
+    fills = [r for r in records if r['kind'] == 'trend_backfill' and r['target'] in valid]
+    samples = len({(r['target'], r['code']) for r in fills})
+    lines = [f"{r['code']} {r['name']} {r['score']:.2f}" for r in board['entries'][:5]]
+    if fills:
+        parts = []
+        for horizon in (1, 3, 5):
+            values = [r['return_pct'] for r in fills if r['horizon'] == horizon]
+            parts.append(f'{horizon}日 {sum(values) / len(values):+.2f}%' if values else f'{horizon}日 回填积累中')
+        lines.append(f'累计样本 {samples}；' + ' / '.join(parts))
+    else:
+        lines.append(f'累计样本 {samples}；回填积累中')
+    lines.append('按公开公式给技术面打分排名 · 不是涨跌预测')
+    return '\n'.join(lines)
 
 
 def xianyu_bucket(triggered):

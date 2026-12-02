@@ -12,6 +12,11 @@ CN = timezone(timedelta(hours=8))
 FETCH_ATTEMPTS = 3
 ABS_PRICE_TOLERANCE = Decimal("0.011")
 REL_PRICE_TOLERANCE = Decimal("0.0005")
+# Short direct probe only when a PC relay is configured; Tencent path keeps timeout=20.
+RELAY_DIRECT_TIMEOUT = 3
+EASTMONEY_KLINE = ('https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={secid}'
+                   '&klt=101&fqt=1&beg=0&end=20500101&lmt=640'
+                   '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57')
 
 
 class DataIncomplete(ValueError):
@@ -38,17 +43,26 @@ def symbol(code):
     return ('bj' if board(code) == 'bse' else 'sh' if code.startswith(('6', '000300')) else 'sz') + code
 
 
-def read_json(url):
-    raw = read_bytes(url)
+def eastmoney_secid(code):
+    sym = symbol(code)
+    return ('1.' if sym.startswith('sh') else '0.') + code
+
+
+def eastmoney_url(code):
+    return EASTMONEY_KLINE.format(secid=eastmoney_secid(code))
+
+
+def read_json(url, timeout=20):
+    raw = read_bytes(url, timeout)
     if len(raw) > 4000000: raise DataIncomplete('数据不完整：日线响应超过大小上限')
     try: return json.loads(raw)
     except (ValueError, UnicodeError) as error:
         raise DataIncomplete('数据不完整：日线响应无法完整解析') from error
 
 
-def read_bytes(url):
+def read_bytes(url, timeout=20):
     try:
-        with urllib.request.urlopen(url, timeout=20) as response:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
             raw = response.read(4000001)
             declared = response.headers.get('Content-Length')
         if len(raw)>4000000 or (declared is not None and len(raw)!=int(declared)):
@@ -116,8 +130,9 @@ def compare(primary, secondary, audit=None):
 
 
 class Prices:
-    def __init__(self, audit, fetch=read_json):
+    def __init__(self, audit, fetch=read_json, relay=None):
         self.audit, self.fetch, self.cache = audit, fetch, {}
+        self.relay = relay
         self.verified_day = None
         self.crosschecks = {}
 
@@ -127,22 +142,48 @@ class Prices:
         self.audit(dict(kind='primary_crosscheck',at=now.isoformat(),date=now.date().isoformat(),source='腾讯前复权 / 东方财富 fqt=1',**self.crosschecks['600000'],status='一致'))
         self.verified_day=now.date().isoformat()
 
+    def _relay_data(self, code, now):
+        if self.relay is None:
+            return None
+        data = self.relay(code, now.date().isoformat())
+        if not isinstance(data, dict):
+            return None
+        inner = data.get('data')
+        return inner if isinstance(inner, dict) else None
+
+    def _relay_rows(self, other, now):
+        rows=completed(parse([r.split(',') for r in other['klines'][-640:]]),now)
+        if not rows:raise DataIncomplete('数据不完整：东方财富无已完成日线')
+        return rows[-640:],'东方财富 fqt=1','relay'
+
     def secondary(self, code, now):
         # Eastmoney fqt=1 is the only permitted adjustment comparison source.
-        sym=symbol(code);secid=('1.' if sym.startswith('sh') else '0.')+code
+        url = eastmoney_url(code)
         try:
-            other=self.fetch('https://push2his.eastmoney.com/api/qt/stock/kline/get?secid='+secid+'&klt=101&fqt=1&beg=0&end=20500101&lmt=640&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57')['data']
+            if self.relay is not None and self.fetch is read_json:
+                other = read_json(url, timeout=RELAY_DIRECT_TIMEOUT)['data']
+            else:
+                other = self.fetch(url)['data']
             rows=completed(parse([r.split(',') for r in other['klines'][-640:]]),now)
             if not rows:raise DataIncomplete('数据不完整：东方财富无已完成日线')
             # The endpoint can ignore lmt; select the requested trailing window.
-            return rows[-640:],'东方财富 fqt=1'
+            return rows[-640:],'东方财富 fqt=1','direct'
         except DataIncomplete as error:
+            other = self._relay_data(code, now)
+            if other is not None:
+                return self._relay_rows(other, now)
             if isinstance(error.__cause__, (OSError, http.client.HTTPException)):
                 raise AdjustmentUnconfirmed('复权未确认：东方财富 fqt=1 不可达；'+str(error)) from error
             raise
         except (OSError, http.client.HTTPException) as error:
+            other = self._relay_data(code, now)
+            if other is not None:
+                return self._relay_rows(other, now)
             raise AdjustmentUnconfirmed('复权未确认：东方财富 fqt=1 不可达；'+str(error)) from error
         except (ValueError, KeyError, TypeError, IndexError) as error:
+            other = self._relay_data(code, now)
+            if other is not None:
+                return self._relay_rows(other, now)
             raise DataIncomplete('数据不完整：东方财富 fqt=1 响应不可用；'+str(error)) from error
 
     def raw(self, code, now=None):
@@ -160,7 +201,7 @@ class Prices:
             try: return self._get(code, now)
             except (OSError, KeyError, TypeError, IndexError, DataIncomplete) as error:
                 status = '复权未确认' if isinstance(error, AdjustmentUnconfirmed) else '数据不完整'
-                self.audit(dict(kind='price_fetch',code=code,attempt=attempt,status=status,reason=str(error)))
+                self.audit(dict(kind='price_fetch',code=code,attempt=attempt,status=status,verify_source='unverified',reason=str(error)))
                 if attempt == FETCH_ATTEMPTS:
                     failure = AdjustmentUnconfirmed if isinstance(error, AdjustmentUnconfirmed) else DataIncomplete
                     raise failure(status+'：抓取失败，跳过该股；'+str(error)) from error
@@ -180,9 +221,9 @@ class Prices:
             raise DataIncomplete('数据不完整：少于策略要求的60根已完成日线，跳过策略评估')
         if code != '000300':
             try:
-                secondary,source=self.secondary(code,now)
+                secondary,source,verify=self.secondary(code,now)
                 count = compare(rows, secondary, audit=evidence.update)
-                evidence.update(secondary=source,count=count,status='复权已确认')
+                evidence.update(secondary=source,count=count,status='复权已确认',verify_source=verify)
             except DataIncomplete:
                 raise
             except (OSError, KeyError, TypeError):
@@ -190,9 +231,9 @@ class Prices:
             except ValueError as error:
                 self.audit({**evidence,'status':'复权未确认','reason':str(error)})
                 raise ValueError('复权未确认：'+str(error)) from error
-        else: evidence['status'] = '明确前复权序列' if explicit else '指数无需复权'
+        else: evidence['status'] = '明确前复权序列' if explicit else '指数无需复权'; evidence['verify_source']='direct'
         if code != '000300':
-            self.crosschecks[code] = {k:evidence[k] for k in ('count','max_abs_difference','max_difference_detail','absolute_tolerance','relative_tolerance','price_basis')}
+            self.crosschecks[code] = {k:evidence[k] for k in ('count','max_abs_difference','max_difference_detail','absolute_tolerance','relative_tolerance','price_basis','verify_source')}
         self.audit(evidence)
         self.cache[key] = rows
         return rows

@@ -16,9 +16,10 @@ class IntegrityTests(unittest.TestCase):
         klines=['1999-11-10,-1,-1,-1,-1,1']+[','.join(map(str,r)) for r in recent]
         fetch=Mock(return_value={'data':{'klines':klines}})
         adapter=Prices(Mock(),fetch=fetch)
-        result,source=adapter.secondary('600000',now)
+        result,source,verify=adapter.secondary('600000',now)
         self.assertEqual(len(result),640)
         self.assertEqual(source,'东方财富 fqt=1')
+        self.assertEqual(verify,'direct')
         klines[-1]='2026-11-27,-1,-1,-1,-1,1'
         with self.assertRaises(DataIncomplete):adapter.secondary('600000',now)
 

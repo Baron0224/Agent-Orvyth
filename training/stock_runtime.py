@@ -47,6 +47,12 @@ def evaluate_day(server,now):
         from stock_trends import generate, backfill
         generate(engine,candidates,now)
         backfill(engine,now)
+        from server_push import trends_summary
+        records=engine.ledger.rows()
+        board=next((r for r in reversed(records) if r['kind']=='trend_board' and r['date']==day),None)
+        # Only today's real non-empty board is pushed; the dated key dedupes reruns.
+        if board and board['entries']:
+            server.stocks.ingest_events([('trends:'+day,'趋势榜：'+trends_summary(board,records),now.isoformat())])
         if not any(r['kind']=='observation_done' and r['date']==day for r in engine.ledger.rows()):
             engine.observe(market_rows(day),now)
             engine.event('observation_done',now)

@@ -48,7 +48,7 @@ def run(destination, code="688981"):
             sym = prices.symbol(code)
             data = capture('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param='+sym+',day,,,640,qfq')['data'][sym]
             primary = prices.completed(prices.parse(data.get('qfqday', data.get('day', []))), now)
-            secondary, source = adapter.secondary(code, now)
+            secondary, source, verify = adapter.secondary(code, now)
             result['secondary_source'] = source
             for label, rows in (('primary', primary), ('secondary', secondary)):
                 result[label] = dict(count=len(rows), first=rows[0]['date'] if rows else None, last=rows[-1]['date'] if rows else None, dates=[r['date'] for r in rows])

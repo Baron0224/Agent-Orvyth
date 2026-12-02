@@ -66,9 +66,16 @@ def initialize(server, port, db_path):
         server.stocks = Stocks(server.store, owner)
     from stock_strategy import Engine, Ledger, PRODUCTION
     from stock_prices import Prices
+    import stock_relay
     # Explicit real-mode opt in. Default tests use their isolated database directory.
     ledger = Ledger(PRODUCTION if real_stocks else server.store.path.parent / 'stock-fixture.jsonl', fixture=not real_stocks)
-    server.stock_engine = Engine(ledger, Prices(ledger.append), server.stocks.ingest_events)
+    server.relay_token = os.environ.get('ORVYTH_RELAY_TOKEN', '').strip()
+    server.relay_root = server.store.path.parent / 'relay'
+    relay_reader = (lambda code, day: stock_relay.read_response(code, day, root=server.relay_root)) if server.relay_token else None
+    server.stock_engine = Engine(ledger, Prices(ledger.append, relay=relay_reader), server.stocks.ingest_events)
+    server.xianyu_enabled = os.environ.get('ORVYTH_XIANYU_INTAKE', '').strip() == '1'
+    server.xianyu_token = os.environ.get('ORVYTH_XIANYU_TOKEN', '').strip() if server.xianyu_enabled else ''
+    server.xianyu_ledger = server.store.path.parent / 'xianyu-alerts.jsonl'
     # Prevent the legacy page-polling reminder path from claiming occurrences.
     server.store.native_reminder_owner = owner
     server.model, server.tool_model = ENGINES['deepseek'], ''
@@ -178,12 +185,42 @@ class ServerHandler(Handler):
             return self.reject_request('请使用配置的 Orvyth 公网地址访问。')
         return True
 
+    def relay_authorized(self):
+        token = getattr(self.server, 'relay_token', '')
+        if not token:
+            self.json_response(503, {'error': '中转令牌未配置。'})
+            return False
+        header = self.headers.get('Authorization', '')
+        presented = header[7:].strip() if header.startswith('Bearer ') else ''
+        if not hmac.compare_digest(presented.encode('utf-8'), token.encode('utf-8')):
+            self.json_response(401, {'error': '中转令牌不正确。'})
+            return False
+        return True
+
+    def xianyu_authorized(self):
+        token = getattr(self.server, 'xianyu_token', '')
+        if not token:
+            self.json_response(503, {'error': '闲鱼上行令牌未配置。'})
+            return False
+        header = self.headers.get('Authorization', '')
+        presented = header[7:].strip() if header.startswith('Bearer ') else ''
+        if not hmac.compare_digest(presented.encode('utf-8'), token.encode('utf-8')):
+            self.json_response(401, {'error': '闲鱼上行令牌不正确。'})
+            return False
+        return True
+
     def parse_request(self):
         if not super().parse_request():
             return False
         route = urlsplit(self.path).path
         if not self.valid_host():
             return False
+        # PC relay endpoints authenticate with a Bearer token only; they are
+        # explicitly exempt from Cookie and Origin checks (ruling ①).
+        if route in ('/api/relay/manifest', '/api/relay/upload'):
+            return True
+        if route == '/api/xianyu/alerts' and getattr(self.server, 'xianyu_enabled', False):
+            return True
         # Navigation GETs deliberately ignore Origin and Referer. Read-only API
         # fetches may omit Origin; writes and login POST must supply it.
         api = route.startswith('/api/')
@@ -248,6 +285,17 @@ class ServerHandler(Handler):
                 if os.environ.get('ORVYTH_STOCK_REAL')=='1':
                     body=body.replace('样本事件 → 应用内通知','真实事件 → 应用内通知').replace('处理样本事件','检查真实事件').replace('本阶段不轮询服务器盯股目录；重复处理同一事件不会重复通知。','服务器后台轮询真实盯股目录；重复处理同一事件不会重复通知。')
             self.body_response(body,kind+'; charset=utf-8');return
+        if route == '/api/relay/manifest':
+            if not self.relay_authorized(): return
+            try:
+                import stock_relay
+                queue = parse_qs(urlsplit(self.path).query).get('queue', ['essential'])[0]
+                self.json_response(200, stock_relay.manifest(self.server, root=self.server.relay_root, queue=queue))
+            except ValueError as error:
+                self.json_response(400, {'error': str(error)})
+            except OSError as error:
+                self.json_response(503, {'error': str(error)})
+            return
         if route.startswith('/api/stocks'):
             try:
                 if route=='/api/stocks':self.json_response(200,self.server.stocks.snapshot())
@@ -284,6 +332,30 @@ class ServerHandler(Handler):
         super().do_GET()
 
     def do_POST(self):
+        if self.path == '/api/xianyu/alerts' and getattr(self.server, 'xianyu_enabled', False):
+            if not self.xianyu_authorized(): return
+            try:
+                import xianyu_intake
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= xianyu_intake.MAX_BODY_BYTES or self.headers.get('Transfer-Encoding'):
+                    raise ValueError('请求大小不正确。')
+                payload = json.loads(self.rfile.read(length))
+                self.json_response(200, xianyu_intake.record_alert(self.server.store, self.server.server_owner, payload, self.server.xianyu_ledger))
+            except (ValueError, OSError) as error:
+                self.json_response(400, {'error': str(error)})
+            return
+        if self.path == '/api/relay/upload':
+            if not self.relay_authorized(): return
+            try:
+                import stock_relay
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= stock_relay.MAX_UPLOAD_BYTES or self.headers.get('Transfer-Encoding'):
+                    raise ValueError('请求大小不正确。')
+                payload = json.loads(self.rfile.read(length))
+                self.json_response(200, stock_relay.store_upload(payload, root=self.server.relay_root))
+            except (ValueError, OSError) as error:
+                self.json_response(400, {'error': str(error)})
+            return
         if self.path.startswith('/api/stocks/'):
             try:
                 length=int(self.headers.get('Content-Length','0'))

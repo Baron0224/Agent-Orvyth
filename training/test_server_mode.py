@@ -241,4 +241,53 @@ class ServerModeTests(unittest.TestCase):
         self.assertIn('; Secure',self.login()['Set-Cookie'])
 
 
+    def test_relay_endpoints_bearer_only_and_token_gate(self):
+        from datetime import datetime, timezone, timedelta
+        token = secrets.token_urlsafe(32)
+        day = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+        def raw(method, path, headers, body=None):
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+            conn.request(method, path, body, headers)
+            response = conn.getresponse(); data = response.read().decode(); status = response.status
+            conn.close(); return status, data
+        self.assertEqual(self.server.relay_token, '')
+        self.assertIsNone(self.server.stock_engine.prices.relay)
+        self.assertEqual(raw('GET', '/api/relay/manifest', {'Authorization': 'Bearer ' + token})[0], 503)
+        self.assertEqual(raw('POST', '/api/relay/upload', {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}, '{}')[0], 503)
+        self.server.relay_token = token
+        auth = {'Authorization': 'Bearer ' + token}
+        for extra in ({}, {'Origin': 'https://chatgpt.com'}, {'Cookie': 'orvyth_access=bogus', 'Sec-Fetch-Site': 'cross-site'}):
+            status, data = raw('GET', '/api/relay/manifest', {**auth, **extra})
+            self.assertEqual(status, 200)
+            self.assertIn('600000', {c['code'] for c in json.loads(data)['codes']})
+            self.assertNotIn(token, data)
+        self.assertEqual(raw('GET', '/api/relay/manifest', {'Authorization': 'Bearer wrong'})[0], 401)
+        self.assertEqual(raw('GET', '/api/relay/manifest', {})[0], 401)
+        raw_text = json.dumps({'rc': 0, 'data': {'code': '600000', 'klines': [day + ',10,10,10,10,1']}}, ensure_ascii=False)
+        payload = json.dumps({'day': day, 'results': [{'code': '600000', 'ok': True, 'raw': raw_text}]})
+        status, data = raw('POST', '/api/relay/upload', {**auth, 'Content-Type': 'application/json'}, payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)['stored'], 1)
+        self.assertNotIn(token, data)
+        landed = self.server.relay_root / day / '600000.json'
+        self.assertEqual(landed.read_bytes(), raw_text.encode('utf-8'))
+        status, data = raw('GET', '/api/relay/manifest', auth)
+        self.assertNotIn('600000', {c['code'] for c in json.loads(data)['codes']})
+        status, data = raw('GET', '/api/relay/manifest?queue=observation', auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)['queue'], 'observation')
+        self.assertEqual(raw('GET', '/api/relay/manifest?queue=bogus', auth)[0], 400)
+
+    def test_relay_token_wires_prices_reader(self):
+        token = secrets.token_urlsafe(32)
+        with patch.dict(os.environ, {'ORVYTH_RELAY_TOKEN': token}):
+            other = ChatServer(0, db_path=Path(self.temp.name) / 'relay-wire.sqlite3')
+            try:
+                self.assertEqual(other.relay_token, token)
+                self.assertIsNotNone(other.stock_engine.prices.relay)
+                self.assertEqual(other.relay_root, other.store.path.parent / 'relay')
+            finally:
+                other.server_close()
+
+
 if __name__ == '__main__': unittest.main()
