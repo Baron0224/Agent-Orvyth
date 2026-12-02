@@ -1,0 +1,14 @@
+{
+  "source": "https://github.com/epiral/weixin-bot",
+  "commit": "da0e1db9a2d23a588b1cbed2cc73092887f51049",
+  "path": "python/weixin_bot/",
+  "license": "MIT (pyproject.toml)",
+  "modifications": "none - byte-identical copies",
+  "sha256": {
+    "__init__.py": "68f478f1838f833ffaad9c4990f0d1c0302290b05996a71273f57ca22904e632",
+    "api.py": "a61a01b428e821af4bf65e4599a4d05641134d4d02ea6b0e716aa41793a0ddda",
+    "auth.py": "cdf63090c322554080db757262edc44625eb07e870bd204455b633c5b1c25958",
+    "client.py": "ccbc053dfbacb56b9c122be8899c565e4dba1a935c78acc320eeec24b7e2868c",
+    "types.py": "70d8a795841ff17b9f87014ccbcca8e1409e003c12c3a1ef624a6a4eae5c55bd"
+  }
+}

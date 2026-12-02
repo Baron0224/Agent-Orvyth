@@ -114,12 +114,17 @@ def initialize(server, port, db_path):
     if real_stocks:
         from stock_runtime import start
         server.stock_thread = start(server)
+    server.wechat_channel = None
+    if os.environ.get('ORVYTH_WECHAT_CHANNEL', '').strip() == '1':
+        from wechat_channel import start as start_wechat
+        server.wechat_channel = start_wechat(server)
     close = server.server_close
     def server_close():
         server.stop_notifications.set()
         server.notification_thread.join(timeout=5)
         if server.stock_thread: server.stock_thread.join(timeout=5)
         if server.push_thread: server.push_thread.join(timeout=12)
+        if server.wechat_channel: server.wechat_channel.thread.join(timeout=5)
         close()
     server.server_close = server_close
 
@@ -260,6 +265,18 @@ class ServerHandler(Handler):
             self.json_response(200, {'notifications': [dict(row) for row in rows]}); return
         if route == '/server-notifications.js':
             self.body_response(Path(__file__).with_name('browser').joinpath('server-notifications.js').read_bytes(), 'text/javascript; charset=utf-8'); return
+        if route == '/wechat-setup.js':
+            self.body_response(Path(__file__).with_name('browser').joinpath('wechat-setup.js').read_bytes(), 'text/javascript; charset=utf-8'); return
+        if route == '/wechat-setup':
+            channel = getattr(self.server, 'wechat_channel', None)
+            if channel is None:
+                self.body_response('<!doctype html><html lang="zh"><meta charset="utf-8"><title>微信通道</title><p>微信通道未启用。</p></html>', status=404); return
+            from wechat_channel import setup_html
+            self.body_response(setup_html(channel)); return
+        if route == '/api/wechat/status':
+            channel = getattr(self.server, 'wechat_channel', None)
+            if channel is None: self.json_response(404, {'error': '微信通道未启用。'}); return
+            self.json_response(200, channel.status()); return
         if route == '/':
             body = Path(__file__).with_name('browser').joinpath('index.html').read_text(encoding='utf8')
             body = body.replace('<button id="new-chat"', '<a id="stock-entry" class="new-chat" href="/stocks">盯股窗口</a>\n    <button id="new-chat"', 1)
@@ -301,6 +318,11 @@ class ServerHandler(Handler):
             with self.server.store.connect() as db:
                 db.execute('UPDATE server_notifications SET read=1 WHERE id=? AND owner=?', (item, self.server.server_owner))
             self.json_response(200, {'ok': True}); return
+        if self.path in ('/api/wechat/confirm', '/api/wechat/reset'):
+            channel = getattr(self.server, 'wechat_channel', None)
+            if channel is None: self.json_response(404, {'error': '微信通道未启用。'}); return
+            ok = channel.confirm_owner() if self.path == '/api/wechat/confirm' else channel.reset_candidate()
+            self.json_response(200, {'ok': ok}); return
         super().do_POST()
 
     def login(self):

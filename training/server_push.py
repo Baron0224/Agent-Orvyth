@@ -57,7 +57,7 @@ def prepare(store, owner):
         db.execute('INSERT OR IGNORE INTO server_push_cursor SELECT ?,COALESCE(MAX(id),0) FROM server_notifications WHERE owner=?', (owner, owner))
 
 
-def deliver_one(store, owner, notification_id, sender=send):
+def deliver_one(store, owner, notification_id, sender=send, wechat=None):
     with store.connect() as db:
         row = db.execute('SELECT content,kind FROM server_notifications WHERE id=? AND owner=?', (notification_id, owner)).fetchone()
         if row is None or (payload := message(row['kind'], row['content'])) is None:
@@ -65,24 +65,33 @@ def deliver_one(store, owner, notification_id, sender=send):
         claimed = db.execute("INSERT OR IGNORE INTO server_push_attempts VALUES (?,'sending',?)", (notification_id, time.time())).rowcount
     if not claimed:
         return 'duplicate'
-    try:
-        sender(*payload)
-        state = 'accepted'
-    except Exception:
-        state = 'failed'
+    state = None
+    if wechat is not None:
+        try:
+            if wechat.try_push(*payload):
+                state = 'accepted'
+        except Exception:
+            LOG.warning('wechat_push_attempt_error notification_id=%s', notification_id)
+    channel = 'wechat' if state == 'accepted' else 'serverchan'
+    if state is None:
+        try:
+            sender(*payload)
+            state = 'accepted'
+        except Exception:
+            state = 'failed'
     with store.connect() as db:
         db.execute('UPDATE server_push_attempts SET state=? WHERE notification_id=?', (state, notification_id))
     LOG.log(logging.INFO if state == 'accepted' else logging.WARNING,
-            'wechat_push notification_id=%s kind=%s state=%s', notification_id, row['kind'], state)
+            'wechat_push notification_id=%s kind=%s state=%s channel=%s', notification_id, row['kind'], state, channel)
     return state
 
 
-def process(store, owner, sender=send):
+def process(store, owner, sender=send, wechat=None):
     with store.connect() as db:
         cursor = db.execute('SELECT last_id FROM server_push_cursor WHERE owner=?', (owner,)).fetchone()[0]
         ids = [r[0] for r in db.execute('SELECT id FROM server_notifications WHERE owner=? AND id>? ORDER BY id LIMIT 100', (owner, cursor))]
     for notification_id in ids:
-        deliver_one(store, owner, notification_id, sender)
+        deliver_one(store, owner, notification_id, sender, wechat)
         with store.connect() as db:
             db.execute('UPDATE server_push_cursor SET last_id=MAX(last_id,?) WHERE owner=?', (notification_id, owner))
 
@@ -94,7 +103,7 @@ def start(server):
     def loop():
         while not server.stop_notifications.is_set():
             try:
-                process(server.store, server.server_owner)
+                process(server.store, server.server_owner, wechat=getattr(server, 'wechat_channel', None))
             except Exception:
                 LOG.warning('wechat_push worker_failed')
             server.stop_notifications.wait(POLL_SECONDS)

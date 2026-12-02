@@ -90,5 +90,78 @@ class PushTests(unittest.TestCase):
                 push.send('标题', '正文')
 
 
+class WechatFirstPushTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = Store(Path(temp.name) / 'test.sqlite3')
+        self.owner = 'synthetic-owner'
+        with self.store.connect() as db:
+            db.execute("CREATE TABLE server_notifications (id INTEGER PRIMARY KEY, owner TEXT, content TEXT, triggered REAL, read INTEGER DEFAULT 0, kind TEXT DEFAULT 'other')")
+
+    def add(self, kind='reminder', content='喝水'):
+        with self.store.connect() as db:
+            return db.execute('INSERT INTO server_notifications(owner,content,triggered,kind) VALUES (?,?,0,?)',
+                              (self.owner, content, kind)).lastrowid
+
+    def test_wechat_success_skips_serverchan_and_keeps_notification(self):
+        push.prepare(self.store, self.owner)
+        notification_id = self.add()
+        wechat = Mock()
+        wechat.try_push.return_value = True
+        sender = Mock()
+        self.assertEqual(push.deliver_one(self.store, self.owner, notification_id, sender, wechat), 'accepted')
+        sender.assert_not_called()
+        wechat.try_push.assert_called_once_with(*push.message('reminder', '喝水'))
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT state FROM server_push_attempts').fetchone()[0], 'accepted')
+            self.assertEqual(db.execute('SELECT count(*) FROM server_notifications').fetchone()[0], 1)
+
+    def test_wechat_decline_falls_back_to_serverchan(self):
+        push.prepare(self.store, self.owner)
+        notification_id = self.add()
+        wechat = Mock()
+        wechat.try_push.return_value = False
+        sender = Mock()
+        self.assertEqual(push.deliver_one(self.store, self.owner, notification_id, sender, wechat), 'accepted')
+        sender.assert_called_once()
+
+    def test_wechat_exception_never_loses_notification(self):
+        push.prepare(self.store, self.owner)
+        notification_id = self.add()
+        wechat = Mock()
+        wechat.try_push.side_effect = RuntimeError('SYNTHETIC_WECHAT_ERROR')
+        sender = Mock()
+        with self.assertLogs('orvyth.push', level='WARNING') as logs:
+            self.assertEqual(push.deliver_one(self.store, self.owner, notification_id, sender, wechat), 'accepted')
+        self.assertNotIn('SYNTHETIC_WECHAT_ERROR', '\n'.join(logs.output))
+        sender.assert_called_once()
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM server_notifications').fetchone()[0], 1)
+
+    def test_both_channels_failing_marks_failed_without_retry(self):
+        push.prepare(self.store, self.owner)
+        notification_id = self.add()
+        wechat = Mock()
+        wechat.try_push.return_value = False
+        sender = Mock(side_effect=OSError('SYNTHETIC'))
+        self.assertEqual(push.deliver_one(self.store, self.owner, notification_id, sender, wechat), 'failed')
+        self.assertEqual(push.deliver_one(self.store, self.owner, notification_id, sender, wechat), 'duplicate')
+        self.assertEqual(sender.call_count, 1)
+        self.assertEqual(wechat.try_push.call_count, 1)
+
+    def test_process_passes_channel_and_no_channel_keeps_old_behavior(self):
+        push.prepare(self.store, self.owner)
+        self.add()
+        wechat = Mock()
+        wechat.try_push.return_value = True
+        sender = Mock()
+        push.process(self.store, self.owner, sender, wechat)
+        sender.assert_not_called()
+        self.add('sell', '策略信号：卖出 600000 100股')
+        push.process(self.store, self.owner, sender)
+        self.assertEqual(sender.call_count, 1)
+
+
 if __name__ == '__main__':
     unittest.main()
